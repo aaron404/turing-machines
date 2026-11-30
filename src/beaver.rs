@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use colored::Colorize;
 use image::{ImageBuffer, Luma};
 use itertools::{self, Itertools};
 
@@ -31,7 +32,7 @@ enum Dir {
 /// - bit 1 is the direction (0 for left, 1 for right)
 /// - bits 2-7 are the next state (0-63)
 #[derive(Clone, Copy, Debug)]
-struct Transition(u8);
+pub struct Transition(u8);
 impl Transition {
     fn new(transition: (Write, Dir, u8)) -> Self {
         let (write, dir, next_state) = transition;
@@ -49,7 +50,7 @@ impl Transition {
         Transition(write | (step << 1) | (next_state << 2))
     }
 
-    fn from_str(s: &str) -> Self {
+    pub fn from_str(s: &str) -> Self {
         let s = s.as_bytes();
         if s[0] == b'-' {
             return Transition(0xff);
@@ -57,6 +58,9 @@ impl Transition {
         let write = (s[0] == b'1') as u8;
         let step = (s[1] == b'R') as u8;
         let next_state = s[2] - b'A';
+        if next_state == 25 {
+            return Transition(0xff);
+        }
         Transition(write | (step << 1) | (next_state << 2))
     }
 
@@ -70,32 +74,32 @@ impl Transition {
         format!("{}{}{}", write, dir, next_state)
     }
 
-    fn write(self) -> bool {
+    pub fn write(self) -> bool {
         self.0 & 1 > 0
     }
 
-    fn dir(self) -> i8 {
+    pub fn dir(self) -> i8 {
         (self.0 & 2) as i8 - 1
     }
 
-    fn next_state(self) -> u8 {
+    pub fn next_state(self) -> u8 {
         (self.0 & 0b01111100) >> 2
     }
 
-    fn valid(self) -> bool {
+    pub fn valid(self) -> bool {
         self.0 != 0xff
     }
 }
 
 struct CacheResult {
-    steps: u16,
+    steps: u32,
     new_tape: CacheBucket,
     offset: i8,
     new_state: u8,
 }
 
 pub struct Beaver {
-    state: u8,
+    pub state: u8,
     cache: Vec<HashMap<CacheBucket, CacheResult>>,
     position: i32,
     transitions: Vec<[Transition; 2]>,
@@ -106,11 +110,11 @@ pub struct Beaver {
 }
 
 pub enum Progress {
-    Halted(u16),
-    DidNotHalt(u16),
+    Halted(u32),
+    DidNotHalt(u32),
 }
 
-const MAX_CACHED_STEPS: u16 = u16::MAX;
+const MAX_CACHED_STEPS: u32 = u32::MAX;
 
 impl Beaver {
     pub fn new(transition_list: Vec<&Transition>) -> Self {
@@ -151,6 +155,17 @@ impl Beaver {
 
     pub fn get_tape_strings(&self) -> (String, String) {
         self.tape.get_strings(self.position)
+    }
+
+    pub fn get_tape_strings_other(&self) -> (u8, String) {
+        let tape_state = self.tape.get(self.position);
+        let transition = self.transitions[self.state as usize][tape_state as usize];
+        let left = if transition.dir() < 0 { true } else { false };
+
+        (
+            transition.next_state(),
+            self.tape.get_strings(self.position).0,
+        )
     }
 
     pub fn get_rule(&self) -> String {
@@ -298,6 +313,39 @@ impl Beaver {
         self.thumbnail(w, h, skip)
             .save(fname)
             .expect("Failed to save image");
+    }
+
+    pub fn inspect(&mut self, start: u32, steps: u32) {
+        for i in 0..start {
+            if !self.step() {
+                println!("Halted on {}", i);
+                return;
+            }
+        }
+
+        for i in 0..steps {
+            let (l, r) = self.get_tape_strings();
+            let state = ((self.state + b'A') as char).to_string();
+            let state = match self.state {
+                0 => state.bright_red(),
+                1 => state.bright_yellow(),
+                2 => state.bright_green(),
+                3 => state.bright_cyan(),
+                4 => state.bright_blue(),
+                5 => state.bright_magenta(),
+                _ => state.white(),
+            };
+
+            let l = l.chars().rev().collect::<String>();
+            let s = format!("{}{}{}", l, state, r);
+            // if self.state == 2 && l.len() == 0 {
+            println!("{: >8} {: >240}", start + i, s);
+            // }
+            if !self.step() {
+                println!("Halted on {}", start + i);
+                return;
+            }
+        }
     }
 
     #[allow(unused)]

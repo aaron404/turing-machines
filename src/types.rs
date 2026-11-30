@@ -1,5 +1,5 @@
 // pub type Bin = u128;
-pub type Bin = u32;
+pub type Bin = u64;
 pub type CacheBucket = u32;
 // pub type Bin = u64;
 pub const SIZE: usize = Bin::BITS as usize;

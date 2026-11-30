@@ -15,6 +15,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
 
 mod beaver;
+mod compressed_tape;
 mod rle;
 mod types;
 
@@ -35,11 +36,19 @@ impl Tape {
         }
     }
 
-    fn pos_to_bin(&self, i: i32) -> &Bin {
+    fn pos_to_bin_ref(&self, i: i32) -> &Bin {
         if i < 0 {
-            &self.left[(i.abs() - 1) as usize / SIZE]
+            let index = (i.abs() as usize - 1) / SIZE;
+            if index > self.left.len() {
+                return &0;
+            }
+            &self.left[index]
         } else {
-            &self.right[i as usize / SIZE]
+            let index = i as usize;
+            if index > self.right.len() {
+                return &0;
+            }
+            &self.right[index]
         }
     }
 
@@ -91,33 +100,20 @@ impl Tape {
     }
 
     fn get_neighborhood2(&self, i: i32) -> CacheBucket {
-        let l_pos = i - CACHE_BUCKET_HALF_SIZE as i32;
-        let r_pos = l_pos + CACHE_BUCKET_SIZE as i32;
-        println!("l_pos: {l_pos}, r_pos: {r_pos}");
-
-        let l_bin = self.pos_to_bin(l_pos);
-        let r_bin = self.pos_to_bin(r_pos);
-        println!("l_bin: {:016b}, r_bin: {:016b}", l_bin, r_bin);
+        let l_bit = i - CACHE_BUCKET_HALF_SIZE as i32;
+        let r_bit = i + CACHE_BUCKET_HALF_SIZE as i32 + 1;
+        let l_bin = self.pos_to_bin_ref(l_bit);
+        let r_bin = self.pos_to_bin_ref(r_bit);
 
         if l_bin == r_bin {
-            let start_bit = l_pos.rem_euclid(SIZE as i32) as i8;
-            let shift = SIZE - start_bit as usize - CACHE_BUCKET_SIZE;
-            return (l_bin >> shift) as CacheBucket;
-        } else {
-            let start_bit = l_pos.rem_euclid(SIZE as i32) as i8;
-            let end_bit = r_pos.rem_euclid(SIZE as i32) as i8;
-            println!("start_bit: {start_bit}, end_bit: {end_bit}");
-            let low_bits = r_bin.reverse_bits() >> (SIZE - end_bit as usize);
-            // let low_bits = (low_bits & (Bin::MAX >> (SIZE - end_bit as usize))) as CacheBucket;
-            println!("low_bits: {:016b}", low_bits);
-            let high_bits = l_bin;
-            // let low_bits = signed_shift(r_bin, CACHE_BUCKET_SIZE as i8 - start_bit); // off by one maybe
-            // let low_bits = (low_bits & (Bin::MAX >> end_bit as usize)) as CacheBucket;
-            // let high_bits = signed_shift(l_bin, CACHE_BUCKET_SIZE as i8 - start_bit);
-            // let high_bits = (high_bits & (Bin::MAX << start_bit as usize)) as CacheBucket;
-            // return low_bits | high_bits;
-            return 0;
+            return (*l_bin << (l_bit.rem_euclid(SIZE as i32))) as CacheBucket;
         }
+
+        // combine low bits of rightmost bin with high bits of leftmost bin
+        let mask = (1 << r_bit.rem_euclid(SIZE as i32)) - 1;
+        let mut n = *r_bin & mask;
+        n |= *l_bin & !mask;
+        n as CacheBucket
     }
 
     fn get_strings(&self, pos: i32) -> (String, String) {
@@ -131,7 +127,7 @@ impl Tape {
             let bit = self.get(i as i32);
             left_str.push(if bit == 0 { '0' } else { '1' });
         }
-        for i in pos as isize..right_extent as isize {
+        for i in pos as isize + 1..right_extent as isize {
             let bit = self.get(i as i32);
             right_str.push(if bit == 0 { '0' } else { '1' });
         }
@@ -172,15 +168,12 @@ fn main() {
     // }
 
     let args = env::args().collect::<Vec<_>>();
-    let holdouts = read_to_string(args.get(1).expect("missing holdouts file"))
+    let holdouts = read_to_string(args.get(1).unwrap_or(&"holdouts.txt".to_string()))
         .expect("failed to read holdouts file");
-    let holdouts = holdouts.lines().collect::<Vec<&str>>();
-
-    let max_steps = args
-        .get(2)
-        .expect("missing max steps")
-        .parse::<u64>()
-        .expect("max_steps must be an integer");
+    let holdouts = holdouts
+        .lines()
+        .map(|line| line.to_string())
+        .collect::<Vec<String>>();
 
     // const w: u32 = 128;
     // const h: u32 = 512;
@@ -189,29 +182,55 @@ fn main() {
     // }
 
     // enumerate_beavers();
-    holdout_thumbnails(holdouts);
+    Beaver::from_string(&holdouts[0]).inspect(0, 2000);
+    // holdout_thumbnails(holdouts);
     // run_parallel(holdouts, max_steps);
-    // for holdout in holdouts.iter().take(100) {
-    //     run_cached(holdout, max_steps);
-    // }
+    // run_cached(holdouts);
     // rle_test2(holdouts);
+    // run_compressed(holdouts);
 }
 
+fn run_compressed(holdouts: Vec<String>) {
+    println!("{}", holdouts[0]);
+    let mut t = compressed_tape::Tape::from_string(&holdouts[0].to_string());
+    t.print();
+    t.find_rules();
+    // t.step();
+    // t.step();
+    // t.step();
+    // t.step();
+}
+
+const THUMBNAIL_BORDER: u32 = 1;
+const THUMBNAIL_PAGE_W: u32 = 2560;
+const THUMBNAIL_PAGE_H: u32 = 1140;
+
+const fn thumbnail_by_size(tw: u32, th: u32) -> (u32, u32, u32, u32) {
+    let nx = THUMBNAIL_PAGE_W / (tw + THUMBNAIL_BORDER);
+    let ny = THUMBNAIL_PAGE_H / (th + THUMBNAIL_BORDER);
+    (tw, th, nx, ny)
+}
+
+const fn thumbnail_by_count(nx: u32, ny: u32) -> (u32, u32, u32, u32) {
+    let tw = THUMBNAIL_PAGE_W / nx - THUMBNAIL_BORDER * (nx - 1);
+    let th = THUMBNAIL_PAGE_H / ny - THUMBNAIL_BORDER * (ny - 1);
+    (tw, th, nx, ny)
+}
+
+// F 1011 >1 10000000
 #[allow(unused)]
-fn holdout_thumbnails(holdouts: Vec<&str>) {
+fn holdout_thumbnails(holdouts: Vec<String>) {
+    // let holdouts = include_str!("/home/aaron/git/bb7/subtasks/25/in/holdouts03973.txt")
+    //     .lines()
+    //     .collect::<Vec<_>>();
     const OUT_DIR: &str = "out/thumbs";
 
-    const BORDER: u32 = 1;
-    const NUM_PAGES: u32 = 50;
-    const TW: u32 = 240;
-    const TH: u32 = 128;
+    const NUM_PAGES: u32 = 10;
+    let (tw, th, nx, ny) = thumbnail_by_count(10, 5);
     const SKIP: u32 = 100;
-    const W: u32 = 2460;
-    const H: u32 = 1340;
-    const NX: u32 = W / (TW + BORDER);
-    const NY: u32 = H / (TH + BORDER);
-    const THUMBS_PER_PAGE: u32 = NX * NY;
-    println!("{}x{} grid, {}x{} thumbnails", NX, NY, TW, TH);
+    let thumbs_per_page: u32 = nx * ny;
+    println!("{}x{} grid, {}x{} thumbnails", nx, ny, tw, th);
+    println!("  {} holdouts", holdouts.len());
     // clear output directory
     std::fs::remove_dir_all(OUT_DIR).ok();
     std::fs::create_dir_all(OUT_DIR).expect("Failed to create output directory");
@@ -220,18 +239,18 @@ fn holdout_thumbnails(holdouts: Vec<&str>) {
 
     let t0 = Instant::now();
     for page in 0..NUM_PAGES {
-        let mut grid = image::ImageBuffer::from_pixel(NX * TW - 1, NY * TH - 1, Luma([128u8]));
-        for y in 0..NY {
-            for x in 0..NX {
-                let i = page * THUMBS_PER_PAGE + y * NX + x;
+        let mut grid = image::ImageBuffer::from_pixel(nx * tw - 1, ny * th - 1, Luma([128u8]));
+        for y in 0..ny {
+            for x in 0..nx {
+                let i = page * thumbs_per_page + y * nx + x;
                 if i >= holdouts.len() as u32 {
                     break;
                 }
-                let holdout = holdouts[i as usize];
-                let thumb = Beaver::from_string(&holdout.to_string()).thumbnail(TW, TH, SKIP);
+                let holdout = &holdouts[i as usize];
+                let thumb = Beaver::from_string(holdout).thumbnail(tw, th, SKIP);
 
-                let offset_x = (x * (TW + BORDER)) as i64;
-                let offset_y = (y * (TH + BORDER)) as i64;
+                let offset_x = (x * (tw + THUMBNAIL_BORDER)) as i64;
+                let offset_y = (y * (th + THUMBNAIL_BORDER)) as i64;
                 image::imageops::overlay(&mut grid, &thumb, offset_x, offset_y);
 
                 for (k, digit) in i.to_string().chars().enumerate() {
@@ -247,7 +266,7 @@ fn holdout_thumbnails(holdouts: Vec<&str>) {
                 }
             }
         }
-        let index = page * THUMBS_PER_PAGE;
+        let index = page * thumbs_per_page;
         grid.save(format!("{OUT_DIR}/beavers_{:03}.png", index))
             .expect("Failed to save grid image");
     }
@@ -260,7 +279,7 @@ fn holdout_thumbnails(holdouts: Vec<&str>) {
     println!("  {} pages per sec", NUM_PAGES as f32 / elapsed);
     println!(
         "  {} thumbs per sec",
-        (THUMBS_PER_PAGE * NUM_PAGES) as f32 / elapsed
+        (thumbs_per_page * NUM_PAGES) as f32 / elapsed
     );
 }
 
@@ -311,41 +330,69 @@ fn draw(holdout: &str, w: u32, h: u32, skip: u64, fname: String) {
     img.save(fname).unwrap();
 }
 
-fn run_cached(holdout: &str, max_steps: u64) {
-    let mut b = Beaver::from_string(&holdout.to_string());
-    let mut steps = 0u64;
-    let mut halted = true;
+fn run_cached(holdouts: Vec<String>) {
+    const MAX_STEPS: u64 = 100000000;
 
     let t0 = Instant::now();
-    loop {
-        match b.step_with_cache() {
-            Progress::Halted(s) => {
-                steps += s as u64;
-                // println!("tape@{}: {}", steps, b.tape);
-                halted = true;
-                break;
-            }
-            Progress::DidNotHalt(s) => {
-                steps += s as u64;
-                // println!("tape@{}: {}", steps, b.tape);
-                if steps > max_steps {
+    let num_halted = holdouts
+        .par_iter()
+        .take(10000)
+        .filter(|holdout| {
+            let mut b =
+                Beaver::from_string(&holdout.split_ascii_whitespace().next().unwrap().to_string());
+            let mut steps = 0u64;
+            let mut halted = false;
+
+            let t0 = Instant::now();
+            loop {
+                // match b.step_with_cache() {
+                //     Progress::Halted(s) => {
+                //         steps += s as u64;
+                //         // println!("tape@{}: {}", steps, b.tape);
+                //         halted = true;
+                //         break;
+                //     }
+                //     Progress::DidNotHalt(s) => {
+                //         steps += s as u64;
+                //         // println!("tape@{}: {}", steps, b.tape);
+                //         if steps > MAX_STEPS {
+                //             break;
+                //         }
+                //     }
+                // }
+                if steps >= MAX_STEPS {
                     break;
                 }
+                if !b.step() {
+                    halted = true;
+                    break;
+                } else {
+                    steps += 1 as u64;
+                }
             }
-        }
-    }
 
-    let elapsed = t0.elapsed().as_secs_f32();
-    print!("holdout: {:?} ", holdout);
-    print!(
-        "{: >7.2} M steps/sec ",
-        steps as f32 / 1_000_000.0 / elapsed
+            let elapsed = t0.elapsed().as_secs_f32();
+            // print!("holdout: {:?} ", holdout);
+            // print!(
+            //     "{: >7.2} M steps/sec ",
+            //     steps as f32 / 1_000_000.0 / elapsed
+            // );
+            if halted {
+                // println!("(halted at step {})", steps);
+                true
+            } else {
+                // println!("(did not halt after {} steps) ", steps);
+                false
+            }
+        })
+        .count();
+
+    println!("Total halted: {}/{}", num_halted, holdouts.len());
+    println!("Elapsed time: {:.2}s", t0.elapsed().as_secs_f32());
+    println!(
+        "{:.2} M steps/sec",
+        holdouts.len() as f32 / 1_000_000.0 / t0.elapsed().as_secs_f32()
     );
-    if halted {
-        println!("(halted at step {})", steps);
-    } else {
-        println!("(did not halt after {} steps) ", steps);
-    }
 }
 
 #[allow(unused)]
@@ -376,6 +423,74 @@ fn run_parallel(holdouts: Vec<&str>, max_steps: u64) {
     });
 
     println!("halt count: {}", halt_count.fetch_add(0, Relaxed));
+}
+
+#[allow(unused)]
+fn rle_test(holdouts: Vec<&str>) {
+    const N: usize = 100000;
+    let mut data = vec![0u8; N];
+    for i in 0..N {
+        data[i] = b'0' + (rand::random::<u8>() % 2) as u8;
+    }
+
+    let data = "B 111111110011111100111111001100110011111001111100111111001111111110011111111100111110011111100111110011111001100111110011001111100110011111001111110011111111100111111111001111111110011111111100111111111001111111110011111111100111111111001111111110011111001111110011111001111100110011111001100111110011001111100110011111001100111110011001111100110011111001100111110011001111100110011111001100111110011001111100110011111001100111110011001111100110011111001100111110011001111100110011111001111110011111111100111111111001111111110011111111100111111111001111111110011111111100111111111001111111110011111111100111111111001111111110011111111100111111111001111111110011111111100111111111001111100 >1 010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010101001010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101001".as_bytes().to_vec();
+    // data = "00000001000".as_bytes().to_vec();
+
+    println!("data: {}", String::from_utf8_lossy(&data));
+
+    let t0 = Instant::now();
+    let res = rle::rle(&data);
+
+    let elapsed = t0.elapsed().as_secs_f32();
+    println!(
+        "RLE: {} bits in {:.2}s. {:.2} steps/s",
+        data.len(),
+        elapsed,
+        res.len() as f32 / elapsed
+    );
+
+    rle::print_rle(res);
+}
+
+// B 101110111011101110111011101110111011101110111011 >1 100010001000100010110000101010000101100101010001000000010110001011000010101000010101011
+#[allow(unused)]
+fn rle_test2(holdouts: Vec<&str>) {
+    let holdout = holdouts[0];
+    println!("holdout: {:?}", holdout);
+    let mut b = Beaver::from_string(&holdout.to_string());
+    for i in 0..10325 {
+        if !b.step() {
+            println!("halted at step {}", i);
+            break;
+        }
+    }
+
+    let (state, tape) = (b.state, b.get_tape_strings().0);
+    println!("beaver: {}", b.tape);
+    println!("state: {}", (state + b'A') as char);
+    println!("left: {}", tape);
+    let binding = tape.as_bytes().to_vec();
+    let rle = rle::rle(&binding);
+    print_rle(rle);
+}
+
+#[allow(unused)]
+fn rle_bits_test() {
+    const N: usize = 6;
+    const NUM_BINS: usize = (N - 1) / SIZE + 1;
+
+    let mut data: Vec<Bin> = vec![0; NUM_BINS];
+    for i in 0..N {
+        data[i / SIZE] |= (rand::random::<Bin>() % 2) << (i % SIZE);
+    }
+
+    for i in 0..NUM_BINS {
+        println!("data[{}]: {:064b}", i, data[i]);
+    }
+
+    let t0 = Instant::now();
+    // let res = rle::rle_bits(&data.to_vec(), N);
+    let elapsed = t0.elapsed().as_secs_f32();
 }
 
 use std::random::random;
@@ -433,73 +548,4 @@ fn experiment() {
     // rle_test();
 
     // rle_bits_test();
-}
-
-#[allow(unused)]
-fn rle_test(holdouts: Vec<&str>) {
-    const N: usize = 100000;
-    let mut data = vec![0u8; N];
-    for i in 0..N {
-        data[i] = b'0' + (random::<u8>() % 2) as u8;
-    }
-
-    let data = "B 111111110011111100111111001100110011111001111100111111001111111110011111111100111110011111100111110011111001100111110011001111100110011111001111110011111111100111111111001111111110011111111100111111111001111111110011111111100111111111001111111110011111001111110011111001111100110011111001100111110011001111100110011111001100111110011001111100110011111001100111110011001111100110011111001100111110011001111100110011111001100111110011001111100110011111001100111110011001111100110011111001111110011111111100111111111001111111110011111111100111111111001111111110011111111100111111111001111111110011111111100111111111001111111110011111111100111111111001111111110011111111100111111111001111100 >1 010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010101001010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101010010101010100101010101001010101001".as_bytes().to_vec();
-    // data = "00000001000".as_bytes().to_vec();
-
-    println!("data: {}", String::from_utf8_lossy(&data));
-
-    let t0 = Instant::now();
-    let res = rle::rle(&data);
-
-    let elapsed = t0.elapsed().as_secs_f32();
-    println!(
-        "RLE: {} bits in {:.2}s. {:.2} steps/s",
-        data.len(),
-        elapsed,
-        res.len() as f32 / elapsed
-    );
-
-    rle::print_rle(res);
-}
-
-#[allow(unused)]
-fn rle_test2(holdouts: Vec<&str>) {
-    let holdout = holdouts[0];
-    println!("holdout: {:?}", holdout);
-    let mut b = Beaver::from_string(&holdout.to_string());
-    for i in 0..100000 {
-        if !b.step() {
-            println!("halted at step {}", i);
-            break;
-        }
-    }
-
-    let (l, r) = b.get_tape_strings();
-    println!("beaver: {}", b.tape);
-    println!("left: {}", l);
-    println!("right: {}", r);
-
-    print!("left RLE: ");
-    print_rle(rle::rle(l.as_bytes()));
-    print!("right RLE: ");
-    print_rle(rle::rle(r.as_bytes()));
-}
-
-#[allow(unused)]
-fn rle_bits_test() {
-    const N: usize = 6;
-    const NUM_BINS: usize = (N - 1) / SIZE + 1;
-
-    let mut data: Vec<Bin> = vec![0; NUM_BINS];
-    for i in 0..N {
-        data[i / SIZE] |= (random::<Bin>() % 2) << (i % SIZE);
-    }
-
-    for i in 0..NUM_BINS {
-        println!("data[{}]: {:064b}", i, data[i]);
-    }
-
-    let t0 = Instant::now();
-    // let res = rle::rle_bits(&data.to_vec(), N);
-    let elapsed = t0.elapsed().as_secs_f32();
 }
