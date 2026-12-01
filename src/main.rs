@@ -182,7 +182,10 @@ fn main() {
     // }
 
     // enumerate_beavers();
-    Beaver::from_string(&holdouts[0]).inspect(0, 2000);
+    let skip = 0;
+    let start = 0;
+    Beaver::from_string(&holdouts[0]).save_thumbnail(256, 256, 1, "out/current.png".to_string());
+    Beaver::from_string(&holdouts[0]).inspect(0, 256);
     // holdout_thumbnails(holdouts);
     // run_parallel(holdouts, max_steps);
     // run_cached(holdouts);

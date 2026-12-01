@@ -316,6 +316,9 @@ impl Beaver {
     }
 
     pub fn inspect(&mut self, start: u32, steps: u32) {
+        let width = 240;
+        let halfw = width / 2;
+
         for i in 0..start {
             if !self.step() {
                 println!("Halted on {}", i);
@@ -324,7 +327,6 @@ impl Beaver {
         }
 
         for i in 0..steps {
-            let (l, r) = self.get_tape_strings();
             let state = ((self.state + b'A') as char).to_string();
             let state = match self.state {
                 0 => state.bright_red(),
@@ -336,11 +338,38 @@ impl Beaver {
                 _ => state.white(),
             };
 
-            let l = l.chars().rev().collect::<String>();
-            let s = format!("{}{}{}", l, state, r);
-            // if self.state == 2 && l.len() == 0 {
-            println!("{: >8} {: >240}", start + i, s);
-            // }
+            let mut s = (0..width)
+                .map(|i| {
+                    if self.tape.get(i - halfw) == 0 {
+                        '0'
+                    } else {
+                        '1'
+                    }
+                })
+                .collect::<String>();
+
+            let leading_zeros = s.chars().take_while(|c| *c == '0').count();
+            let trailing_zeros = s.chars().rev().take_while(|c| *c == '0').count();
+
+            let s = s.split_at(leading_zeros).1.to_string();
+            let mut padding = " ".repeat(leading_zeros);
+            padding.extend(s.chars());
+            let s = padding;
+            let s = s.split_at(width as usize - trailing_zeros).0;
+            let s = s
+                .chars()
+                .enumerate()
+                .map(|(i, c)| {
+                    if i == halfw.saturating_add_unsigned(self.position as u32) as usize {
+                        'Z'
+                    } else {
+                        c
+                    }
+                })
+                .collect::<String>();
+
+            println!("{: >8} {s}", start + i);
+
             if !self.step() {
                 println!("Halted on {}", start + i);
                 return;
