@@ -340,7 +340,11 @@ impl Beaver {
 
             let mut s = (0..width)
                 .map(|i| {
-                    if self.tape.get(i - halfw) == 0 {
+                    let pos = i - halfw;
+                    let state = self.tape.get(pos);
+                    if self.position == pos {
+                        '^'
+                    } else if state == 0 {
                         '0'
                     } else {
                         '1'
@@ -349,27 +353,17 @@ impl Beaver {
                 .collect::<String>();
 
             let leading_zeros = s.chars().take_while(|c| *c == '0').count();
+
+            s = s.split_at(leading_zeros).1.to_string();
             let trailing_zeros = s.chars().rev().take_while(|c| *c == '0').count();
-
-            let s = s.split_at(leading_zeros).1.to_string();
-            let mut padding = " ".repeat(leading_zeros);
-            padding.extend(s.chars());
-            let s = padding;
-            let s = s.split_at(width as usize - trailing_zeros).0;
-            let s = s
-                .chars()
-                .enumerate()
-                .map(|(i, c)| {
-                    if i == halfw.saturating_add_unsigned(self.position as u32) as usize {
-                        'Z'
-                    } else {
-                        c
-                    }
-                })
-                .collect::<String>();
-
-            println!("{: >8} {s}", start + i);
-
+            s = s.split_at(s.len() - trailing_zeros).0.to_string();
+            
+            let (l, r) = s.split_once('^').expect("No '^' found in string");
+            if l.len() == 0 && self.state == 2 {
+                // print!("{: >8} {}", start + i, " ".repeat(leading_zeros));
+                // println!("{l}{}{r}", state);
+                println!("{r}");
+            }
             if !self.step() {
                 println!("Halted on {}", start + i);
                 return;
